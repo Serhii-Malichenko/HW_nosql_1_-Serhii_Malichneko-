@@ -260,9 +260,7 @@ For example, a track with two artists:
 After applying:
 
 ```javascript
-{
-  $unwind: "$artists"
-}
+{ $unwind: "$artists" }
 ```
 
 MongoDB produces two documents:
@@ -314,19 +312,33 @@ Conditions:
 - `energy` > 0.7
 - `duration_ms` between 180,000 and 300,000 milliseconds.
 
-Example query:
+The query:
 
 ```javascript
-db.tracks.find({
+const partyQuery = {
   "audio_features.danceability": { $gt: 0.7 },
   "audio_features.energy": { $gt: 0.7 },
   duration_ms: { $gte: 180000, $lte: 300000 }
-});
+};
+
+db.tracks.countDocuments(partyQuery);
+
+db.tracks.find(
+  partyQuery,
+  {
+    _id: 0,
+    track_name: 1,
+    artists: 1,
+    duration_ms: 1,
+    "audio_features.danceability": 1,
+    "audio_features.energy": 1
+  }
+).limit(20);
 ```
 
 **Result:** 7,311 matching tracks.
 
-The query uses comparison operators to filter tracks based on nested audio characteristics and duration.
+The script counts all matching documents and displays the first 20 results with a projection of the relevant fields.
 
 ### Task 2. Popular Artists
 
@@ -348,7 +360,7 @@ The aggregation pipeline uses the following stages:
 5. `$sort` — sorts artists by average popularity in descending order.
 6. `$limit` — returns the top 20 artists.
 
-The main aggregation logic:
+The main aggregation query:
 
 ```javascript
 db.tracks.aggregate([
@@ -400,14 +412,7 @@ The task uses the following algorithm:
 4. Identify tracks whose tempo exceeds the threshold.
 5. Use `$lookup` to retrieve matching tracks from the `tracks` collection.
 
-The result contains the following fields:
-
-- `genre` — genre name.
-- `avg_tempo` — average tempo for the genre.
-- `outlier_threshold` — calculated threshold.
-- `outlier_tracks` — array of tracks exceeding the threshold.
-
-The main aggregation logic for calculating genre statistics:
+#### Calculating genre statistics
 
 ```javascript
 db.tracks.aggregate([
@@ -415,22 +420,74 @@ db.tracks.aggregate([
     $group: {
       _id: "$track_genre",
       avg_tempo: { $avg: "$audio_features.tempo" },
-      std_tempo: { $stdDevPop: "$audio_features.tempo" }
+      std_dev: { $stdDevPop: "$audio_features.tempo" }
     }
   },
   {
-    $project: {
-      genre: "$_id",
-      avg_tempo: 1,
+    $addFields: {
       outlier_threshold: {
-        $add: ["$avg_tempo", { $multiply: [2, "$std_tempo"] }]
+        $add: [
+          "$avg_tempo",
+          { $multiply: [2, "$std_dev"] }
+        ]
       }
     }
   }
 ]);
 ```
 
-The complete implementation additionally uses `$lookup` to retrieve the matching outlier tracks for each genre.
+#### Retrieving outlier tracks using `$lookup`
+
+The `$lookup` stage performs a correlated subquery against the same `tracks` collection.
+
+For each genre, it passes two variables:
+- `genre` — the current genre.
+- `threshold` — the calculated outlier threshold.
+
+The inner pipeline finds tracks belonging to that genre whose tempo is greater than the threshold.
+
+```javascript
+{
+  $lookup: {
+    from: "tracks",
+    let: {
+      genre: "$_id",
+      threshold: "$outlier_threshold"
+    },
+    pipeline: [
+      {
+        $match: {
+          $expr: {
+            $and: [
+              { $eq: ["$track_genre", "$$genre"] },
+              { $gt: ["$audio_features.tempo", "$$threshold"] }
+            ]
+          }
+        }
+      },
+      {
+        $project: {
+          _id: 1,
+          track_name: 1,
+          popularity: 1,
+          artists: 1,
+          "audio_features.tempo": 1
+        }
+      }
+    ],
+    as: "outlier_tracks"
+  }
+}
+```
+
+The final result contains the following fields:
+
+- `genre` — genre name.
+- `avg_tempo` — average tempo for the genre, rounded to one decimal place.
+- `outlier_threshold` — calculated threshold, rounded to one decimal place.
+- `outlier_tracks` — array of tracks exceeding the threshold.
+
+The comparison uses the unrounded threshold. Rounding is applied only when formatting the final output.
 
 This approach identifies tracks whose tempo is statistically unusual compared with other tracks in the same genre.
 
@@ -444,16 +501,34 @@ Conditions:
 - `instrumentalness` > 0.5
 - `explicit` = false
 
-Example query:
+The query:
 
 ```javascript
-db.tracks.find({
+const workQuery = {
   "audio_features.loudness": { $lt: -10 },
   "audio_features.speechiness": { $lt: 0.1 },
   "audio_features.instrumentalness": { $gt: 0.5 },
   explicit: false
-});
+};
+
+db.tracks.countDocuments(workQuery);
+
+db.tracks.find(
+  workQuery,
+  {
+    _id: 0,
+    track_name: 1,
+    artists: 1,
+    track_genre: 1,
+    explicit: 1,
+    "audio_features.loudness": 1,
+    "audio_features.speechiness": 1,
+    "audio_features.instrumentalness": 1
+  }
+).limit(20);
 ```
+
+The script counts all matching documents and displays the first 20 results with the relevant fields.
 
 The query combines range conditions on nested audio features with a Boolean condition.
 
